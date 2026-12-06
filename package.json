@@ -49,7 +49,6 @@
 	},
 	"dependencies": {
 		"audiobuffer-to-wav": "^1.0.0",
-		"lamejs": "^1.2.1",
 		"tone": "^15.1.22",
 		"wasm-media-encoders": "^0.7.0"
 	}

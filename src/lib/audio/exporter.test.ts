@@ -9,26 +9,28 @@ import {
 } from './exporter';
 import { DEFAULT_PARAMS } from '$lib/types/SynthParams';
 
-vi.mock('lamejs', () => {
-	const encodeBuffer = vi.fn(() => new Int8Array([1, 2, 3]));
-	const flush = vi.fn(() => new Int8Array([4, 5]));
-	const Mp3Encoder = vi.fn(function MockMp3Encoder() {
-		return { encodeBuffer, flush };
-	});
-	return { Mp3Encoder, __mocks: { encodeBuffer, flush } };
-});
-
 vi.mock('wasm-media-encoders', () => {
-	const configure = vi.fn();
-	const encode = vi.fn(() => new Uint8Array([9, 8, 7]));
-	const finalize = vi.fn(() => new Uint8Array([6, 5]));
+	function mockEncoder(first: number[], last: number[]) {
+		const output = new Uint8Array(first.length);
+		return {
+			configure: vi.fn(),
+			encode: vi.fn(() => {
+				output.set(first);
+				return output;
+			}),
+			finalize: vi.fn(() => {
+				output.set(last);
+				return output.subarray(0, last.length);
+			})
+		};
+	}
+
+	const ogg = mockEncoder([9, 8, 7], [6, 5]);
+	const mp3 = mockEncoder([1, 2, 3], [4, 5]);
 	return {
-		createOggEncoder: vi.fn(async () => ({
-			configure,
-			encode,
-			finalize
-		})),
-		__mocks: { configure, encode, finalize }
+		createOggEncoder: vi.fn(async () => ogg),
+		createMp3Encoder: vi.fn(async () => mp3),
+		__mocks: { ogg, mp3 }
 	};
 });
 
@@ -207,16 +209,29 @@ describe('exporter', () => {
 		expect(revokeSpy).toHaveBeenCalledWith('blob:test');
 	});
 
-	it('exportMP3 passes Int16 data into encoder', async () => {
-		const sampleBuffer = new MockOfflineAudioContext(1, 8, 44100).createBuffer(1, 8, 44100);
-		const float = sampleBuffer.getChannelData(0);
-		float.set([0, 0.5, -0.5, 1, -1, 0.25, -0.25, 0]);
-		const lame = await import('lamejs');
+	it('exportMP3 configures and finalizes encoder output', async () => {
+		const buffer = new MockOfflineAudioContext(1, 10, 44100).createBuffer(1, 10, 44100);
+		const wasmModule = (await import('wasm-media-encoders')) as unknown as {
+			__mocks: {
+				mp3: {
+					configure: ReturnType<typeof vi.fn>;
+					encode: ReturnType<typeof vi.fn>;
+					finalize: ReturnType<typeof vi.fn>;
+				};
+			};
+		};
 
-		await exportMP3(sampleBuffer);
-		const firstArg = (lame as unknown as { __mocks: { encodeBuffer: ReturnType<typeof vi.fn> } })
-			.__mocks.encodeBuffer.mock.calls[0][0];
-		expect(firstArg).toBeInstanceOf(Int16Array);
+		const mp3 = await exportMP3(buffer);
+
+		expect(wasmModule.__mocks.mp3.configure).toHaveBeenCalledWith({
+			channels: 1,
+			sampleRate: 44100,
+			bitrate: 128
+		});
+		expect(wasmModule.__mocks.mp3.encode).toHaveBeenCalled();
+		expect(wasmModule.__mocks.mp3.finalize).toHaveBeenCalled();
+		expect(mp3.type).toBe('audio/mpeg');
+		expect([...new Uint8Array(await mp3.arrayBuffer())]).toEqual([1, 2, 3, 4, 5]);
 	});
 
 	it('exportWAV returns a wav blob', () => {
@@ -227,23 +242,26 @@ describe('exporter', () => {
 
 	it('exportOGG configures and finalizes encoder output', async () => {
 		const buffer = new MockOfflineAudioContext(1, 10, 44100).createBuffer(1, 10, 44100);
-		const oggModule = (await import('wasm-media-encoders')) as unknown as {
+		const wasmModule = (await import('wasm-media-encoders')) as unknown as {
 			__mocks: {
-				configure: ReturnType<typeof vi.fn>;
-				encode: ReturnType<typeof vi.fn>;
-				finalize: ReturnType<typeof vi.fn>;
+				ogg: {
+					configure: ReturnType<typeof vi.fn>;
+					encode: ReturnType<typeof vi.fn>;
+					finalize: ReturnType<typeof vi.fn>;
+				};
 			};
 		};
 
 		const ogg = await exportOGG(buffer);
 
-		expect(oggModule.__mocks.configure).toHaveBeenCalledWith({
+		expect(wasmModule.__mocks.ogg.configure).toHaveBeenCalledWith({
 			channels: 1,
 			sampleRate: 44100,
 			vbrQuality: 3
 		});
-		expect(oggModule.__mocks.encode).toHaveBeenCalled();
-		expect(oggModule.__mocks.finalize).toHaveBeenCalled();
+		expect(wasmModule.__mocks.ogg.encode).toHaveBeenCalled();
+		expect(wasmModule.__mocks.ogg.finalize).toHaveBeenCalled();
 		expect(ogg.type).toBe('audio/ogg');
+		expect([...new Uint8Array(await ogg.arrayBuffer())]).toEqual([9, 8, 7, 6, 5]);
 	});
 });
