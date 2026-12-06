@@ -1,5 +1,4 @@
 import audioBufferToWav from 'audiobuffer-to-wav';
-import { Mp3Encoder } from 'lamejs';
 import bitCrusherUrl from '../../worklets/BitCrusherProcessor.js?url';
 import { sampleCurve } from './bezier';
 import type { SynthParams } from '$lib/types/SynthParams';
@@ -8,14 +7,6 @@ const DEFAULT_SAMPLE_RATE = 44100;
 
 function clamp(value: number, min: number, max: number): number {
 	return Math.max(min, Math.min(max, value));
-}
-
-function toInt16(input: Float32Array): Int16Array {
-	const output = new Int16Array(input.length);
-	for (let i = 0; i < input.length; i += 1) {
-		output[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32768)));
-	}
-	return output;
 }
 
 function toArrayBuffer(chunk: Uint8Array): ArrayBuffer {
@@ -141,26 +132,18 @@ export function exportWAV(buffer: AudioBuffer): Blob {
 }
 
 export async function exportMP3(buffer: AudioBuffer): Promise<Blob> {
-	const sampleRate = buffer.sampleRate;
-	const encoder = new Mp3Encoder(1, sampleRate, 128);
-	const pcm = toInt16(buffer.getChannelData(0));
-	const chunkSize = 1152;
-	const chunks: ArrayBuffer[] = [];
-
-	for (let i = 0; i < pcm.length; i += chunkSize) {
-		const chunk = pcm.subarray(i, i + chunkSize);
-		const encoded = encoder.encodeBuffer(chunk);
-		if (encoded.length > 0) {
-			chunks.push(toArrayBuffer(new Uint8Array(encoded)));
-		}
-	}
-
-	const end = encoder.flush();
-	if (end.length > 0) {
-		chunks.push(toArrayBuffer(new Uint8Array(end)));
-	}
-
-	return new Blob(chunks, { type: 'audio/mpeg' });
+	const { createMp3Encoder } = await import('wasm-media-encoders');
+	const encoder = await createMp3Encoder();
+	encoder.configure({
+		channels: 1,
+		sampleRate: buffer.sampleRate,
+		bitrate: 128
+	});
+	const float = buffer.getChannelData(0);
+	// The encoder reuses its output buffer during finalize().
+	const chunk = toArrayBuffer(encoder.encode([float]));
+	const final = encoder.finalize();
+	return new Blob([chunk, toArrayBuffer(final)], { type: 'audio/mpeg' });
 }
 
 export async function exportOGG(buffer: AudioBuffer): Promise<Blob> {
@@ -173,9 +156,10 @@ export async function exportOGG(buffer: AudioBuffer): Promise<Blob> {
 	});
 
 	const float = buffer.getChannelData(0);
-	const chunk = encoder.encode([float]);
+	// The encoder reuses its output buffer during finalize().
+	const chunk = toArrayBuffer(encoder.encode([float]));
 	const final = encoder.finalize();
-	return new Blob([toArrayBuffer(chunk), toArrayBuffer(final)], { type: 'audio/ogg' });
+	return new Blob([chunk, toArrayBuffer(final)], { type: 'audio/ogg' });
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
